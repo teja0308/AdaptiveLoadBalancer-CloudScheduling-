@@ -1,9 +1,9 @@
 """
-dt_scheduler.py — DT-CloudSched online scheduler.
+dt_scheduler.py — DT-CloudSched online scheduler with online retraining.
 
 Uses a trained CART Decision Tree to assign incoming cloud tasks to VMs.
-Includes a feasibility filter and an overflow queue for tasks that cannot
-be placed immediately.
+Includes a feasibility filter, an overflow queue for infeasible tasks,
+and optional online retraining to handle concept drift.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from features import extract_features
 # ======================================================================
 
 class DTCloudScheduler:
-    """Decision-Tree-based adaptive cloud task scheduler.
+    """Decision-Tree-based adaptive cloud task scheduler with online retraining.
 
     Workflow per task:
       1. Feasibility filter — discard VMs that lack CPU or RAM headroom.
@@ -35,13 +35,27 @@ class DTCloudScheduler:
          (lowest predicted probability among feasible set).
       5. Update VM state after assignment.
       6. If NO VM is feasible, queue the task for retry after 10 s.
+      7. (Optional) Record decision for retraining and trigger retraining
+         if the interval has elapsed.
     """
 
     def __init__(
         self,
         model: Optional[DecisionTreeClassifier] = None,
         model_path: Optional[str] = None,
+        retraining_manager: Optional[any] = None,
     ) -> None:
+        """Initialize the DT-CloudSched scheduler.
+
+        Parameters
+        ----------
+        model : DecisionTreeClassifier, optional
+            Pre-trained model.
+        model_path : str, optional
+            Path to load model from (joblib).
+        retraining_manager : OnlineRetrainingManager, optional
+            Retraining manager for handling concept drift.
+        """
         if model is not None:
             self.model = model
         elif model_path is not None:
@@ -49,8 +63,10 @@ class DTCloudScheduler:
         else:
             raise ValueError("Provide either a trained model or a model_path.")
 
+        self.retraining_manager = retraining_manager
         self.overflow_queue: deque[Task] = deque()
         self.inference_times_ms: list[float] = []  # track latency
+        self.last_retrain_check = time.time()
 
     # ------------------------------------------------------------------
     # Feasibility filter
@@ -79,6 +95,9 @@ class DTCloudScheduler:
     ) -> Optional[int]:
         """Assign *task* to a VM using the Decision Tree.
 
+        Optionally records the decision for retraining and periodically
+        triggers model retraining if enabled.
+
         Returns
         -------
         int or None
@@ -101,30 +120,47 @@ class DTCloudScheduler:
 
         # If the predicted VM is feasible, use it
         if mask[predicted_idx]:
-            return predicted_idx
+            chosen_idx = predicted_idx
+        else:
+            # Otherwise, fall back: pick the feasible VM with highest DT
+            # confidence (probability) for being the best choice.
+            probas = self.model.predict_proba(fv)[0]  # shape (n_classes,)
+            classes = self.model.classes_
 
-        # Otherwise, fall back: pick the feasible VM with highest DT
-        # confidence (probability) for being the best choice.
-        probas = self.model.predict_proba(fv)[0]  # shape (n_classes,)
-        classes = self.model.classes_
+            best_idx = None
+            best_prob = -1.0
+            for cls_idx, cls_label in enumerate(classes):
+                vm_idx = int(cls_label)
+                if vm_idx < len(mask) and mask[vm_idx]:
+                    if probas[cls_idx] > best_prob:
+                        best_prob = probas[cls_idx]
+                        best_idx = vm_idx
 
-        best_idx = None
-        best_prob = -1.0
-        for cls_idx, cls_label in enumerate(classes):
-            vm_idx = int(cls_label)
-            if vm_idx < len(mask) and mask[vm_idx]:
-                if probas[cls_idx] > best_prob:
-                    best_prob = probas[cls_idx]
-                    best_idx = vm_idx
+            # Ultimate fall-back: first feasible VM
+            if best_idx is None:
+                for i, ok in enumerate(mask):
+                    if ok:
+                        best_idx = i
+                        break
 
-        # Ultimate fall-back: first feasible VM
-        if best_idx is None:
-            for i, ok in enumerate(mask):
-                if ok:
-                    best_idx = i
-                    break
+            chosen_idx = best_idx
 
-        return best_idx
+        # (Optional) Record for retraining
+        if self.retraining_manager is not None:
+            self.retraining_manager.record_scheduling_decision(
+                task, vm_list, chosen_idx, sim_time=sim_time
+            )
+
+            # Check if retraining is due
+            if self.retraining_manager.should_retrain():
+                if self.retraining_manager.non_blocking:
+                    self.retraining_manager.retrain_async()
+                else:
+                    self.retraining_manager.retrain()
+                # Update our internal model reference
+                self.model = self.retraining_manager.model
+
+        return chosen_idx
 
     # ------------------------------------------------------------------
     # Retry overflow queue
@@ -185,8 +221,8 @@ if __name__ == "__main__":
     vms = create_heterogeneous_vms(n=5, seed=42)
     tasks = create_random_tasks(n=50, seed=99)
 
-    # Fake training data
-    X = np.random.rand(200, 4 + 8 * 5 + 4)
+    # Fake training data (4 task + 10*5 VM + 4 temporal = 58 features)
+    X = np.random.rand(200, 4 + 10 * 5 + 4)
     y = np.random.randint(0, 5, 200)
     clf = DecisionTreeClassifier(max_depth=5, random_state=42)
     clf.fit(X, y)

@@ -209,6 +209,7 @@ def evaluate_all_schedulers(
     vm_seed: int = 42,
     trace_seed: int = 99,
     arrival_rate: float = 0.5,
+    retraining_manager: object = None,
     verbose: bool = True,
 ) -> dict[str, SchedulerMetrics]:
     """Run all 5 schedulers on an identical workload and return metrics.
@@ -217,6 +218,8 @@ def evaluate_all_schedulers(
     ----------
     model : DecisionTreeClassifier
         Trained DT model for DT-CloudSched.
+    retraining_manager : OnlineRetrainingManager, optional
+        Optional retraining manager for handling concept drift.
 
     Returns
     -------
@@ -227,6 +230,8 @@ def evaluate_all_schedulers(
         print("  DT-CloudSched — Evaluation Simulation")
         print(f"{'='*60}")
         print(f"  Tasks: {n_tasks}  |  VMs: {n_vms}")
+        if retraining_manager:
+            print(f"  Online Retraining: Enabled")
         print()
 
     # Shared environment
@@ -254,10 +259,10 @@ def evaluate_all_schedulers(
                   f"CPU={m.mean_cpu_util*100:.1f}%  "
                   f"Violations={m.deadline_violation_rate*100:.1f}%")
 
-    # --- DT-CloudSched ---
+    # --- DT-CloudSched (with optional retraining) ---
     if verbose:
         print(f"  ▸ Running DT-CloudSched …")
-    dt_sched = DTCloudScheduler(model=model)
+    dt_sched = DTCloudScheduler(model=model, retraining_manager=retraining_manager)
     m = _run_simulation(
         "DT-CloudSched", None, tasks, vms_template, traces,
         is_dt=True, dt_scheduler=dt_sched,
@@ -268,6 +273,10 @@ def evaluate_all_schedulers(
               f"CPU={m.mean_cpu_util*100:.1f}%  "
               f"Violations={m.deadline_violation_rate*100:.1f}%  "
               f"DT_lat={m.dt_inference_latency_ms:.4f}ms")
+        if retraining_manager:
+            stats = retraining_manager.get_stats()
+            print(f"    Retraining: {stats['retraining_count']} cycles, "
+                  f"{stats['buffer_samples']} samples in buffer")
 
     if verbose:
         print(f"\n{'='*60}")

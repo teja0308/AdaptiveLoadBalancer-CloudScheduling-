@@ -21,21 +21,23 @@ class VM:
     """Represents a Virtual Machine in the cloud data centre.
 
     Attributes:
-        vm_id:            Unique identifier for the VM.
-        cpu_mips:         CPU capacity in millions of instructions per second.
-        ram_mb:           Total RAM in megabytes.
-        bandwidth:        Network bandwidth in Mbps.
-        current_cpu_util: Current CPU utilisation in [0, 1].
-        current_mem_util: Current memory utilisation in [0, 1].
-        active_tasks:     Number of tasks currently executing on this VM.
-        util_history:     Circular buffer of the last 18 CPU utilisation readings.
-        mem_history:      Circular buffer of the last 18 memory utilisation readings.
+        vm_id:              Unique identifier for the VM.
+        cpu_mips:           CPU capacity in millions of instructions per second.
+        ram_mb:             Total RAM in megabytes.
+        bandwidth:          Network bandwidth in Mbps.
+        network_latency_ms: Average network latency to reach this VM (milliseconds).
+        current_cpu_util:   Current CPU utilisation in [0, 1].
+        current_mem_util:   Current memory utilisation in [0, 1].
+        active_tasks:       Number of tasks currently executing on this VM.
+        util_history:       Circular buffer of the last 18 CPU utilisation readings.
+        mem_history:        Circular buffer of the last 18 memory utilisation readings.
     """
 
     vm_id: int
     cpu_mips: float
     ram_mb: float
     bandwidth: float = 1000.0                       # Mbps, default 1 Gbps
+    network_latency_ms: float = 1.0                 # milliseconds, default 1ms
     current_cpu_util: float = 0.0                    # [0, 1]
     current_mem_util: float = 0.0                    # [0, 1]
     active_tasks: int = 0
@@ -144,6 +146,7 @@ class VM:
             cpu_mips=self.cpu_mips,
             ram_mb=self.ram_mb,
             bandwidth=self.bandwidth,
+            network_latency_ms=self.network_latency_ms,
             current_cpu_util=self.current_cpu_util,
             current_mem_util=self.current_mem_util,
             active_tasks=self.active_tasks,
@@ -155,6 +158,7 @@ class VM:
     def __repr__(self) -> str:
         return (
             f"VM(id={self.vm_id}, mips={self.cpu_mips}, ram={self.ram_mb}MB, "
+            f"bw={self.bandwidth}Mbps, lat={self.network_latency_ms}ms, "
             f"cpu_u={self.current_cpu_util:.2f}, mem_u={self.current_mem_util:.2f}, "
             f"tasks={self.active_tasks})"
         )
@@ -217,14 +221,15 @@ def create_heterogeneous_vms(n: int = 10, seed: int = 42) -> list[VM]:
 
     VM specs are drawn from three tiers that loosely mirror real cloud
     instance families (small / medium / large).
+    Network latency is randomly assigned based on VM tier.
     """
     rng = np.random.RandomState(seed)
 
-    # Define three VM tiers: (cpu_mips_range, ram_mb_range, bw_range)
+    # Define three VM tiers: (cpu_mips_range, ram_mb_range, bw_range, latency_range_ms)
     tiers = [
-        ((1000, 2000), (2048, 4096), (500, 1000)),    # small
-        ((2000, 4000), (4096, 8192), (1000, 2000)),    # medium
-        ((4000, 8000), (8192, 16384), (2000, 5000)),   # large
+        ((1000, 2000), (2048, 4096), (500, 1000), (0.5, 2.0)),              # small
+        ((2000, 4000), (4096, 8192), (1000, 2000), (1.0, 3.0)),              # medium
+        ((4000, 8000), (8192, 16384), (2000, 5000), (2.0, 5.0)),             # large
     ]
 
     vms: list[VM] = []
@@ -233,7 +238,16 @@ def create_heterogeneous_vms(n: int = 10, seed: int = 42) -> list[VM]:
         cpu = rng.randint(*tier[0])
         ram = rng.randint(*tier[1])
         bw = rng.randint(*tier[2])
-        vms.append(VM(vm_id=i, cpu_mips=float(cpu), ram_mb=float(ram), bandwidth=float(bw)))
+        latency = rng.uniform(*tier[3])
+        vms.append(
+            VM(
+                vm_id=i,
+                cpu_mips=float(cpu),
+                ram_mb=float(ram),
+                bandwidth=float(bw),
+                network_latency_ms=latency,
+            )
+        )
     return vms
 
 

@@ -7,6 +7,8 @@ Generates synthetic cloud workload traces that mimic real patterns
   - Random spikes (sudden load bursts)
   - Gradual trends (slow drift up or down)
   - Gaussian noise
+  - Network delays (inter-VM latency)
+  - Bandwidth constraints
 
 Also provides a monitoring loop that feeds VM utilisation history buffers.
 """
@@ -150,6 +152,93 @@ def generate_vm_traces(
         traces[vm.vm_id] = {"cpu": cpu_trace, "mem": mem_trace}
 
     return traces
+
+
+# ======================================================================
+# Network-aware simulation utilities
+# ======================================================================
+
+def compute_network_delay(
+    task: Task,
+    source_vm: VM,
+    destination_vm: VM,
+    rng: Optional[np.random.RandomState] = None,
+) -> float:
+    """Estimate network delay for task transmission between VMs.
+
+    Models realistic network delay with:
+      - Base latency between VMs (milliseconds)
+      - Bandwidth constraint (data transfer time)
+      - Jitter (random variance)
+
+    Parameters
+    ----------
+    task : Task
+        The task being transferred.
+    source_vm : VM
+        Source VM (often local/scheduler).
+    destination_vm : VM
+        Destination VM.
+    rng : RandomState, optional
+        RNG for jitter.
+
+    Returns
+    -------
+    float
+        Network delay in milliseconds.
+    """
+    if rng is None:
+        rng = np.random.RandomState(42)
+
+    # Base latency between VMs (in ms)
+    base_latency = (source_vm.network_latency_ms + destination_vm.network_latency_ms) / 2.0
+
+    # Estimate data size (rough heuristic: ~10 bytes per MI)
+    estimated_data_mb = (task.length_mi * 10) / (1024 * 1024)
+    
+    # Use destination VM bandwidth (bottleneck)
+    bw_mbps = destination_vm.bandwidth
+    bw_mb_per_ms = bw_mbps / 1000.0  # convert to MB/ms
+
+    # Transmission time
+    transfer_time_ms = estimated_data_mb / max(bw_mb_per_ms, 0.01)
+
+    # Add jitter (±5% of latency)
+    jitter = rng.normal(0, base_latency * 0.05)
+
+    total_delay_ms = base_latency + transfer_time_ms + jitter
+    return max(0.1, total_delay_ms)  # ensure non-negative
+
+
+def compute_bandwidth_constrained_exec_time(
+    task: Task,
+    vm: VM,
+    network_delay_ms: float = 0.0,
+) -> float:
+    """Compute task execution time accounting for network latency.
+
+    Parameters
+    ----------
+    task : Task
+        The task.
+    vm : VM
+        The target VM.
+    network_delay_ms : float
+        Network transmission delay (ms).
+
+    Returns
+    -------
+    float
+        Total execution time in seconds (CPU exec + network delay).
+    """
+    # CPU execution time
+    avail_mips = max(vm.available_cpu_mips, 100.0)  # avoid division by zero
+    cpu_time_seconds = task.length_mi / avail_mips
+
+    # Network delay contribution
+    network_delay_seconds = network_delay_ms / 1000.0
+
+    return cpu_time_seconds + network_delay_seconds
 
 
 # ======================================================================
